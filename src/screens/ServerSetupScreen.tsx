@@ -1,27 +1,30 @@
-import { nativeMessage, translateNative, useNativeLocale, useNativeMessageState } from '@/i18n';
+import { nativeMessage, translateNative, useNativeLocale, useNativeMessageState, useTranslation } from '@/i18n';
 
 
 import React, { useEffect, useState } from 'react';
 import { useNavigation } from '@react-navigation/native';
 import type { RootNavigationProp } from '@/navigation/types';
 import {
+  ActivityIndicator,
   Alert,
   Image,
   KeyboardAvoidingView,
   Platform,
   StyleSheet,
   Text,
+  TouchableOpacity,
   View,
 } from 'react-native';
 import { useMutation } from '@tanstack/react-query';
 import { api } from '@/api/client';
 import { isInsecureUrl, useServerStore } from '@/api/server';
-import { demoConfig, isDemoConfigured } from '@/config/demo';
+import { demoCredentials, isDemoConfigured } from '@/config/demo';
 import { useAuth } from '@/contexts/AuthContext';
 import { useToast } from '@/contexts/ToastContext';
 import { useTheme } from '@/theme';
 import { borderRadius, fontSize, fontWeight, spacing } from '@/theme/tokens';
 import { PrimaryButton, TextField } from '@/components/common/AppUI';
+import { EmptyState } from '@/components/common/StateScreens';
 
 function normalizeUrl(input: string) {
   const trimmed = input.trim();
@@ -44,11 +47,41 @@ export default function ServerConfigScreen({
     if (!embedded) navigation.setOptions({ title: translateNative('native.992d78618ce5a620'), headerShown: false });
   }, [navigation, titleLocale, embedded]);
   const { colors } = useTheme();
+  const { t } = useTranslation();
   const { setServerConnected, serverConnected, loading, login } = useAuth();
   const { showToast } = useToast();
   const storedUrl = useServerStore(state => state.serverUrl);
   const [serverUrl, setServerUrl] = useState(storedUrl ?? '');
   const [error, setError] = useNativeMessageState('');
+  /**
+   * Set once the built-in demo entry point has been tried and could not sign
+   * the user in. The demo credentials are baked in at build time, so nobody
+   * watching can type them; without this flag the embedded screen would keep
+   * offering that one-tap button as the only action and leave the user with no
+   * way back to the ordinary connection form.
+   */
+  const [demoFailure, setDemoFailure] = useState<{ serverUrl: string } | null>(null);
+
+  /**
+   * Drops the demo server so the startup gates fall back to manual entry.
+   *
+   * Clearing the stored URL is what unblocks the gates: AuthContext watches
+   * `serverUrl` and resets `loading`, `serverConnected` and the session the
+   * moment it goes empty (AuthContext.tsx). Only a URL the app wrote for the
+   * demo counts as disposable — one that was typed by hand still belongs to
+   * the user, so there the field is merely blanked for them to correct.
+   */
+  const forceServer = () => {
+    const disposable =
+      demoFailure?.serverUrl != null && demoFailure.serverUrl === storedUrl;
+    if (disposable) {
+      void useServerStore.getState().clearServerUrl();
+    } else {
+      setServerUrl('');
+    }
+    setDemoFailure(null);
+    setError('');
+  };
 
   useEffect(() => {
     if (storedUrl) {
@@ -57,6 +90,7 @@ export default function ServerConfigScreen({
   }, [storedUrl]);
 
   const connectMutation = useMutation({
+    onMutate: () => setDemoFailure(null),
     mutationFn: async () => {
       setError('');
       const normalized = normalizeUrl(serverUrl);
@@ -80,14 +114,22 @@ export default function ServerConfigScreen({
     },
   });
 
-  /** Connects to the hosted demo instance and signs in automatically. */
+  /**
+   * Connects to the built-in demo instance and signs in automatically.
+   *
+   * `demoCredentials()` is called here rather than reading `demoConfig` while
+   * rendering so the module stays the single seam for specs: the real module
+   * freezes whatever the bundler inlined, which would otherwise leak the CI
+   * secrets into any test that renders this screen.
+   */
   const demoMutation = useMutation({
     mutationFn: async () => {
       setError('');
-      await useServerStore.getState().setServerUrl(demoConfig.url);
+      const demo = demoCredentials();
+      await useServerStore.getState().setServerUrl(demo.url);
       try {
         await api.getAuthStatus();
-        const result = await login(demoConfig.username, demoConfig.password);
+        const result = await login(demo.username, demo.password);
         if (result.requires_2fa) {
           throw new Error(
             translateNative('native.f492ddb542e57130'),
@@ -101,13 +143,35 @@ export default function ServerConfigScreen({
       }
     },
     onSuccess: () => {
+      setDemoFailure(null);
       showToast(nativeMessage('native.9467d8471c5bbd03'), 'success');
     },
     onError: (mutationError: Error) => {
+      // Remember what was just attempted. `onReadyChange` keys the startup gate
+      // on `serverConnected`, and a failed demo login leaves that false
+      // forever, so offering the fallback screen is the only thing that can
+      // release the user from it.
+      setDemoFailure({ serverUrl: demoCredentials().url });
       setError(mutationError.message || nativeMessage('native.1760122192f776c5'));
       showToast(nativeMessage('native.87328f4a81f3980a'), 'error');
     },
   });
+
+  // A startup that cannot show a button still tries the built-in demo on its
+  // own, because that is the identity baked into this build and nobody holding
+  // the phone can type it. A user who dismissed it, or who already has a server
+  // of their own, is never asked again.
+  const autoDemoTried = React.useRef(false);
+  useEffect(() => {
+    if (!embedded || autoDemoTried.current || disabled || loading) return;
+    if (serverConnected || storedUrl || demoFailure) return;
+    if (!isDemoConfigured()) return;
+    autoDemoTried.current = true;
+    void demoMutation.mutate();
+    // demoMutation is intentionally omitted: it is a fresh object every render
+    // and the effect must run exactly once per mount.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [embedded, disabled, loading, serverConnected, storedUrl, demoFailure]);
 
   const busy = disabled || Boolean(loading) || connectMutation.isPending || demoMutation.isPending;
   const ready = Boolean(
@@ -157,6 +221,82 @@ export default function ServerConfigScreen({
     } else {
       connectMutation.mutate();
     }
+  }
+
+  /**
+   * The two startup states the embedded screen owns, kept apart from the
+   * connection form so they never compete for the same pixels.
+   *
+   * This screen used to hold the form hostage: whether it rendered was decided
+   * by demo configuration and stored-server state instead of by whether a
+   * connection was actually in progress. Two dead ends followed. When a demo
+   * sign-in failed, the gate that had rendered this screen keyed on
+   * `serverConnected`, which a failure never sets, so the screen went on
+   * offering the one-tap demo button forever — a server name nobody holding the
+   * phone can log into, with no route back to the ordinary form. When the demo
+   * was not configured at all, the screen sat on a message whose "try again"
+   * could not change anything.
+   *
+   * So the form is the default and these states are the exception: they appear
+   * only while an attempt is genuinely in flight, or right after one failed,
+   * and every one of them ends in something the user can act on.
+   */
+  if (embedded && (Boolean(demoFailure) || demoMutation.isPending)) {
+    const failed = demoFailure !== null;
+    return (
+      <View style={[styles.container, { backgroundColor: colors.background }]} testID="server-setup-fallback">
+        {failed ? null : <ActivityIndicator testID="connecting-spinner" />}
+        <EmptyState
+          icon="📡"
+          title={failed ? t('serverSetup.demoFailedTitle') : t('serverSetup.connecting')}
+          message={failed ? t('serverSetup.demoFailedBody') : storedUrl || undefined}
+        />
+        {failed ? (
+          <Text style={[styles.demoHint, { color: colors.textTertiary }]}>
+            {demoFailure.serverUrl}
+          </Text>
+        ) : null}
+        {failed ? (
+          <View style={styles.demoOptionsRow}>
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel={t('serverSetup.useOwnServer')}
+              onPress={forceServer}
+              testID="manual-setup-button"
+              style={styles.textButton}
+            >
+              <Text style={[styles.demoHint, { color: colors.accent }]}>
+                {t('serverSetup.useOwnServer')}
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel={t('serverSetup.tryDemoAgain')}
+              onPress={() => void demoMutation.mutate()}
+              disabled={busy}
+              testID="demo-retry-button"
+              style={styles.textButton}
+            >
+              <Text style={[styles.demoHint, { color: colors.accent }]}>
+                {t('serverSetup.tryDemoAgain')}
+              </Text>
+            </TouchableOpacity>
+          </View>
+        ) : (
+          <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityLabel={t('serverSetup.signInManually')}
+            onPress={() => connectMutation.reset()}
+            testID="cancel-connect-button"
+            style={styles.textButton}
+          >
+            <Text style={[styles.demoHint, { color: colors.textSecondary }]}>
+              {t('serverSetup.signInManually')}
+            </Text>
+          </TouchableOpacity>
+        )}
+      </View>
+    );
   }
 
   return (
@@ -289,5 +429,15 @@ const styles = StyleSheet.create({
   demoHint: {
     fontSize: fontSize.sm,
     textAlign: 'center',
+  },
+  demoOptionsRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    gap: spacing.md,
+    marginTop: spacing.sm,
+  },
+  textButton: {
+    paddingVertical: spacing.sm,
+    paddingHorizontal: spacing.xs,
   },
 });
