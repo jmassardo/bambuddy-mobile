@@ -45,19 +45,12 @@ jest.mock('@/api/server', () => ({
 }));
 
 jest.mock('@/config/demo', () => ({
-  demoConfig: {
+  demoCredentials: () => ({
     url: 'https://demo.test',
     username: 'reviewer',
     password: 'secret',
-  },
+  }),
   isDemoConfigured: () => mockIsDemoConfigured(),
-  // Resolved lazily: the factory runs while the spec's imports are still being
-  // evaluated, and the screen calls this at mutation time, so a spec that flips
-  // `isDemoConfigured` off sees the credentials disappear with it.
-  demoCredentials: () =>
-    mockIsDemoConfigured()
-      ? { url: 'https://demo.test', username: 'reviewer', password: 'secret' }
-      : { url: '', username: '', password: '' },
 }));
 
 jest.mock('@/contexts/AuthContext', () => ({
@@ -113,7 +106,7 @@ function findPressableForText(root: ReactTestRenderer.ReactTestRenderer, value: 
   throw new Error(`Pressable for text "${value}" not found`);
 }
 
-async function render(props: Record<string, unknown> = {}) {
+async function render() {
   const client = createTestQueryClient();
   let root!: ReactTestRenderer.ReactTestRenderer;
   await act(async () => {
@@ -121,7 +114,7 @@ async function render(props: Record<string, unknown> = {}) {
       React.createElement(
         QueryClientProvider,
         { client },
-        React.createElement(ServerSetupScreen, props),
+        React.createElement(ServerSetupScreen),
       ),
     );
   });
@@ -225,94 +218,6 @@ describe('ServerSetupScreen demo button', () => {
 
     expect(mockSetDemoMode).not.toHaveBeenCalled();
     expect(mockClearServerUrl).toHaveBeenCalled();
-  });
-});
-
-/**
- * The startup path ships in the store build: with a baked-in demo this screen is
- * the first thing a reviewer sees, and it used to hand off to the auth gates
- * before signing in. When the demo instance was unreachable the URL stayed
- * stored, no gate rendered anything, and there was no control left on screen to
- * undo it. These cover the escape hatch instead.
- */
-describe('ServerSetupScreen automatic demo startup', () => {
-  beforeEach(() => {
-    jest.clearAllMocks();
-    mockServerUrl = null;
-    mockIsDemoConfigured.mockReturnValue(true);
-    mockGetAuthStatus.mockResolvedValue({ auth_enabled: false, requires_setup: false });
-    mockLogin.mockResolvedValue({});
-  });
-
-  afterEach(clearTestQueryClients);
-
-  it('signs into the demo without waiting for a tap', async () => {
-    await render({ embedded: true });
-    expect(mockSetServerUrl).toHaveBeenCalledWith('https://demo.test');
-    expect(mockLogin).toHaveBeenCalledWith('reviewer', 'secret');
-    expect(mockSetDemoMode).toHaveBeenCalledWith(true);
-    expect(mockSetServerConnected).toHaveBeenCalledWith(true);
-  });
-
-  it('does not attempt the demo when a server is already stored', async () => {
-    mockServerUrl = 'https://bambuddy.example.com';
-    const root = await render({ embedded: true });
-    expect(mockLogin).not.toHaveBeenCalled();
-    expect(mockSetServerUrl).not.toHaveBeenCalled();
-    // The ordinary form, not the fallback: the stored server gets its normal
-    // connection attempt, and the demo offer is hidden while it is in place.
-    expect(root.root.findAllByProps({ testID: 'server-setup-fallback' })).toHaveLength(0);
-    expect(findText(root, 'Try the demo')).toBeNull();
-  });
-
-  it('does not attempt the demo in a build without demo configuration', async () => {
-    mockIsDemoConfigured.mockReturnValue(false);
-    await render({ embedded: true });
-    expect(mockLogin).not.toHaveBeenCalled();
-    expect(mockSetServerUrl).not.toHaveBeenCalled();
-  });
-
-  it('releases the stored URL and offers the ordinary form when the automatic sign-in fails', async () => {
-    mockLogin.mockRejectedValue(new Error('demo is down'));
-    const root = await render({ embedded: true });
-
-    // The lock-up: leaving the demo URL stored meant every later attempt
-    // re-entered the same gate with no way out.
-    expect(mockClearServerUrl).toHaveBeenCalled();
-    expect(mockSetDemoMode).not.toHaveBeenCalled();
-    expect(mockSetServerConnected).not.toHaveBeenCalled();
-
-    expect(root.root.findByProps({ testID: 'server-setup-fallback' })).toBeTruthy();
-    expect(findText(root, 'Cannot reach the demo server')).not.toBeNull();
-    expect(findText(root, 'https://demo.test')).not.toBeNull();
-  });
-
-  it('returns to the ordinary form when the fallback is dismissed', async () => {
-    mockLogin.mockRejectedValue(new Error('demo is down'));
-    const root = await render({ embedded: true });
-    expect(root.root.findByProps({ testID: 'server-setup-fallback' })).toBeTruthy();
-
-    await act(async () => {
-      findPressableForText(root, 'Use my own server').props.onPress();
-    });
-
-    expect(root.root.findAllByProps({ testID: 'server-setup-fallback' })).toHaveLength(0);
-    // The manual form is back: its server field is mounted again.
-    expect(root.root.findByType(TextInput).props.value).toBe('');
-  });
-
-  it('retries the demo from the fallback without re-storing a URL first', async () => {
-    mockLogin.mockRejectedValue(new Error('demo is down'));
-    const root = await render({ embedded: true });
-    expect(mockLogin).toHaveBeenCalledTimes(1);
-
-    await act(async () => {
-      findPressableForText(root, 'Try the demo again').props.onPress();
-    });
-    expect(mockLogin).toHaveBeenCalledTimes(2);
-
-    // And a second failure cannot strand the user again.
-    expect(root.root.findByProps({ testID: 'server-setup-fallback' })).toBeTruthy();
   });
 });
 
