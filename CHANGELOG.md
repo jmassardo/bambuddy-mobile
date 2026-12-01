@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.3] - 2026-12-01
+
+### Changed
+
+- Automated release of develop commit 4dc2f274b1972417c9d1f6eedfa13c9e92246118.
+
 ## [1.1.2] - 2026-11-02
 
 ### Added
@@ -61,7 +67,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Require HTTPS for public servers while preserving HTTP access to self-hosted servers on local networks (#83)
 
-[Unreleased]: https://github.com/jmassardo/bambuddy-mobile/compare/v1.1.2...HEAD
+[Unreleased]: https://github.com/jmassardo/bambuddy-mobile/compare/v1.1.3...HEAD
+[1.1.3]: https://github.com/jmassardo/bambuddy-mobile/compare/v1.1.2...v1.1.3
 [1.1.2]: https://github.com/jmassardo/bambuddy-mobile/compare/v1.1.0...v1.1.2
 [1.1.0]: https://github.com/jmassardo/bambuddy-mobile/releases/tag/v1.1.0
 [1.0.1]: https://github.com/jmassardo/bambuddy-mobile/releases/tag/v1.0.1
