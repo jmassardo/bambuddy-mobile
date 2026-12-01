@@ -10,5 +10,10 @@ declare const process: {
     BAMBUDDY_DEMO_URL?: string;
     BAMBUDDY_DEMO_USERNAME?: string;
     BAMBUDDY_DEMO_PASSWORD?: string;
+    /**
+     * Not inlined: the React Native core polyfill assigns it at startup from
+     * `__DEV__` ('development' / 'production'), and jest sets it to 'test'.
+     */
+    NODE_ENV?: string;
   };
 };
